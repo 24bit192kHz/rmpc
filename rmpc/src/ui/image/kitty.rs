@@ -46,7 +46,13 @@ impl Backend for Kitty {
         match data {
             Data::ImageData(data) => {
                 try_skip!(
-                    transfer_image_data(w, &data.content, data.img_width, data.img_height),
+                    transfer_image_data(
+                        w,
+                        &data.content,
+                        data.format,
+                        data.img_width,
+                        data.img_height,
+                    ),
                     "Failed to transfer image data"
                 );
 
@@ -113,9 +119,16 @@ impl Backend for Kitty {
         } else {
             let (image, aligned_area) = resize_image(image_data, area, max_size, halign, valign)?;
 
+            // Opaque art (nearly all of it) goes out as RGB: a quarter less to
+            // compress, send and decode than RGBA.
+            let opaque = !image.color().has_alpha();
             let mut e = flate2::write::ZlibEncoder::new(Vec::new(), Compression::new(6));
-            e.write_all(image.to_rgba8().as_raw())
-                .context("Error occurred when writing image bytes to zlib encoder")?;
+            if opaque {
+                e.write_all(image.to_rgb8().as_raw())
+            } else {
+                e.write_all(image.to_rgba8().as_raw())
+            }
+            .context("Error occurred when writing image bytes to zlib encoder")?;
 
             let content = base64::engine::general_purpose::STANDARD.encode(
                 e.finish().context("Error occurred when flushing image bytes to zlib encoder")?,
@@ -124,6 +137,7 @@ impl Backend for Kitty {
             log::debug!(input_bytes = image_data.len(), compressed_bytes = content.len(), duration:? = start_time.elapsed(); "Image data compression finished");
             Ok(Data::ImageData(ImageData {
                 content,
+                format: if opaque { 24 } else { 32 },
                 aligned_area: aligned_area.area,
                 img_width: image.width(),
                 img_height: image.height(),
@@ -218,23 +232,27 @@ fn transfer_animation_data(w: &mut impl Write, data: AnimationData) -> Result<()
 fn transfer_image_data(
     w: &mut impl Write,
     content: &str,
+    format: u8,
     img_width: u32,
     img_height: u32,
 ) -> Result<()> {
     let start_time = Instant::now();
     log::debug!(bytes = content.len(), img_width, img_height; "Transferring compressed image data");
-    let mut iter = content.chars().peekable();
-
-    let first: String = iter.by_ref().take(4096).collect();
-    let m = i32::from(iter.peek().is_some());
+    // Base64 is ASCII: cut it into chunks by bytes.
+    let mut chunks = content
+        .as_bytes()
+        .chunks(4096)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap_or_default())
+        .peekable();
+    let first = chunks.next().unwrap_or_default();
+    let m = i32::from(chunks.peek().is_some());
     tmux_write!(
         w,
-        "\x1b_Gi=1,f=32,U=1,t=d,a=T,m={m},q=2,o=z,s={img_width},v={img_height};{first}\x1b\\"
+        "\x1b_Gi=1,f={format},U=1,t=d,a=T,m={m},q=2,o=z,s={img_width},v={img_height};{first}\x1b\\"
     )?;
 
-    while iter.peek().is_some() {
-        let chunk: String = iter.by_ref().take(4096).collect();
-        let m = i32::from(iter.peek().is_some());
+    while let Some(chunk) = chunks.next() {
+        let m = i32::from(chunks.peek().is_some());
         tmux_write!(w, "\x1b_Gm={m};{chunk}\x1b\\")?;
     }
     log::debug!(duration:? = start_time.elapsed(); "Transfer finished");
@@ -252,6 +270,8 @@ pub enum Data {
 pub struct ImageData {
     #[debug(skip)]
     content: String,
+    /// Kitty pixel format of `content`: 24 (RGB) or 32 (RGBA).
+    format: u8,
     img_width: u32,
     img_height: u32,
     aligned_area: Rect,
@@ -574,3 +594,41 @@ const GRID: &[&str] = &[
     "\u{1D243}",
     "\u{1D244}",
 ];
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_data_is_sent_in_4096_byte_chunks() {
+        if *crate::tmux::IS_TMUX {
+            return; // the commands are wrapped in tmux passthrough
+        }
+        let content = "QUJD".repeat(2500); // 10000 bytes of base64
+        let mut out = Vec::new();
+        transfer_image_data(&mut out, &content, 24, 10, 10).unwrap();
+        let output = String::from_utf8(out).unwrap();
+        let commands: Vec<&str> = output.split("\x1b\\").filter(|c| !c.is_empty()).collect();
+        assert_eq!(commands.len(), 3);
+        assert!(commands[0].contains("f=24") && commands[0].contains(",m=1,"));
+        assert!(commands[1].starts_with("\x1b_Gm=1;"));
+        assert!(commands[2].starts_with("\x1b_Gm=0;"));
+        let payload: String = commands.iter().map(|c| c.split_once(';').unwrap().1).collect();
+        assert_eq!(payload, content);
+    }
+
+    #[test]
+    fn small_image_is_sent_in_one_command() {
+        if *crate::tmux::IS_TMUX {
+            return; // the commands are wrapped in tmux passthrough
+        }
+        let mut out = Vec::new();
+        transfer_image_data(&mut out, "AAAA", 32, 1, 1).unwrap();
+        let output = String::from_utf8(out).unwrap();
+        assert_eq!(output.matches("\x1b_G").count(), 1);
+        assert!(
+            output.contains("f=32") && output.contains(",m=0,") && output.ends_with(";AAAA\x1b\\")
+        );
+    }
+}

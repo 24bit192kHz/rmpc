@@ -8,6 +8,9 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Kitty protocol: album art without transparency is sent as RGB instead of RGBA, which takes about a
+  third less time to compress
+
 ### Fixed
 
 ## [0.12.0] - 2026-12-06
