@@ -8,6 +8,9 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- The layout follows a terminal resize right away instead of 500 ms later, and the extra full
+  clear after the resize is gone. `on_resize` still runs once the size has settled
+
 ### Fixed
 
 - Flicker on redraws: each frame is now sent to the terminal as one synchronized update (DEC mode

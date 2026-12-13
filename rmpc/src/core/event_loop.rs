@@ -710,6 +710,13 @@ fn main_task<B: Backend + std::io::Write>(
                     status_error!("{}", err);
                 }
                 AppEvent::Resized { columns, rows } => {
+                    // Lay out for the new size at once (the first draw at the
+                    // new size clears the screen by itself); only the user's
+                    // on_resize hook waits for the size to settle.
+                    size = Size::new(columns, rows);
+                    if let Err(err) = ui.resize(Rect::new(0, 0, columns, rows), &ctx) {
+                        log::error!(error:? = err; "UI failed to handle resize event");
+                    }
                     ctx.scheduler.schedule_replace(
                         *ON_RESIZE_SCHEDULE_ID,
                         Duration::from_millis(500),
@@ -721,9 +728,11 @@ fn main_task<B: Backend + std::io::Write>(
                     render_wanted = true;
                 }
                 AppEvent::ResizedDebounced { columns, rows } => {
-                    size = Size::new(columns, rows);
-                    if let Err(err) = ui.resize(Rect::new(0, 0, columns, rows), &ctx) {
-                        log::error!(error:? = err, event:?; "UI failed to handle resize event");
+                    if size != Size::new(columns, rows) {
+                        size = Size::new(columns, rows);
+                        if let Err(err) = ui.resize(Rect::new(0, 0, columns, rows), &ctx) {
+                            log::error!(error:? = err, event:?; "UI failed to handle resize event");
+                        }
                     }
 
                     if let Some(cmd) = &ctx.config.on_resize {
@@ -733,9 +742,6 @@ fn main_task<B: Backend + std::io::Write>(
                         env.push(("ROWS".to_owned(), rows.to_string()));
                         log::debug!("Executing on resize");
                         run_external(cmd, Vec::new(), false, env);
-                    }
-                    if let Err(err) = terminal.clear() {
-                        log::error!(error:? = err; "Failed to clear terminal after a resize");
                     }
                     render_wanted = true;
                 }
@@ -755,8 +761,6 @@ fn main_task<B: Backend + std::io::Write>(
                             );
                             render_wanted = true;
                         }
-
-                        size = new_size;
                     }
                     Err(err) => {
                         status_error!(error:? = err; "Unable to refresh terminal size after focus gain");
