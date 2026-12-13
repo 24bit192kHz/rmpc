@@ -277,7 +277,17 @@ impl Terminal {
             )?;
         }
         let mut terminal = ratatui::Terminal::new(CrosstermLockingBackend::new(writer))?;
-        terminal.clear()?;
+        clear_screen(&mut terminal)?;
         Ok(terminal)
     }
+}
+
+/// Clear the screen and redraw everything on the next frame.
+/// `Terminal::clear` first asks the terminal where the cursor is and waits for
+/// the answer, a full round trip a full-screen clear does not need.
+pub fn clear_screen<B: ratatui::backend::Backend>(
+    terminal: &mut ratatui::Terminal<B>,
+) -> Result<(), B::Error> {
+    let size = terminal.size()?;
+    terminal.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))
 }

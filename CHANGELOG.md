@@ -8,6 +8,9 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Faster startup: the terminal emulator query no longer waits for a 100 ms timeout, and the initial
+  clear no longer waits for a cursor position report
+
 ### Fixed
 
 ## [0.12.0] - 2026-12-06

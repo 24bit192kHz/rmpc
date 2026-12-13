@@ -227,7 +227,7 @@ fn main_task<B: Backend + std::io::Write>(
 
                     // Need to clear the terminal to avoid artifacts from album
                     // art and other elements
-                    if let Err(err) = terminal.clear() {
+                    if let Err(err) = crate::shared::terminal::clear_screen(&mut terminal) {
                         log::error!(error:? = err; "Failed to clear terminal after config change");
                         continue;
                     }
@@ -264,7 +264,7 @@ fn main_task<B: Backend + std::io::Write>(
 
                     // Need to clear the terminal to avoid artifacts from album
                     // art and other elements
-                    if let Err(err) = terminal.clear() {
+                    if let Err(err) = crate::shared::terminal::clear_screen(&mut terminal) {
                         log::error!(error:? = err; "Failed to clear terminal after config change");
                         continue;
                     }

@@ -23,7 +23,10 @@ pub enum Emulator {
 impl Emulator {
     pub fn detect() -> Result<Emulator> {
         // XTVERSION - https://invisible-island.net/xterm/ctlseqs/ctlseqs.html
-        let response = Tty::query_device_attrs("\x1b[>q")?;
+        // followed by DA1, which every terminal answers (in order): the read
+        // stops at that answer instead of waiting for the read timeout (100 ms
+        // on every start, also in terminals without XTVERSION).
+        let response = Tty::query_device_attrs("\x1b[>q\x1b[0c")?;
         let from_dev_attr = if response.contains("ghostty") {
             Some(Emulator::Ghostty)
         } else if response.contains("Konsole") {
