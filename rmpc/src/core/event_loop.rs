@@ -135,7 +135,24 @@ fn main_task<B: Backend + std::io::Write>(
         State::Stop => {}
     }
 
+    // Everything this thread writes (text, image commands, clears) is collected
+    // and handed to the terminal once per frame as a single synchronized
+    // update, so the screen never shows a half-drawn frame or a cleared but
+    // not yet redrawn area.
+    crate::shared::terminal::defer_output(true);
+    let writer = crate::shared::terminal::TERMINAL.writer();
+
     loop {
+        // Output that is not waiting for a frame (album art uploads and
+        // deletions) goes out now, before blocking for the next event. Output
+        // written together with a render request waits for that frame, or the
+        // old image would vanish a frame early.
+        if !render_wanted
+            && !ctx.needs_render.get()
+            && let Err(err) = writer.present()
+        {
+            log::error!(error:? = err; "Failed to write to the terminal");
+        }
         let now = std::time::Instant::now();
 
         let event = if render_wanted {
@@ -858,9 +875,16 @@ fn main_task<B: Backend + std::io::Write>(
             ctx.finish_frame();
             last_render = now;
             render_wanted = false;
+            if let Err(err) = writer.present() {
+                log::error!(error:? = err; "Failed to write a frame to the terminal");
+            }
         }
     }
 
+    if let Err(err) = writer.present() {
+        log::error!(error:? = err; "Failed to write to the terminal");
+    }
+    crate::shared::terminal::defer_output(false);
     terminal
 }
 

@@ -10,6 +10,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Flicker on redraws: each frame is now sent to the terminal as one synchronized update (DEC mode
+  2026), so cleared areas and album art never show up half drawn
+
 ## [0.12.0] - 2026-12-06
 
 ### Added

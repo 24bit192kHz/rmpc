@@ -1,6 +1,7 @@
 use std::{
+    cell::Cell,
     io::{BufWriter, Read, Stdout, Write},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use anyhow::Result;
@@ -28,7 +29,84 @@ impl Tty {
 }
 
 pub struct TtyWriter {
-    stdout: Arc<Mutex<BufWriter<std::io::Stdout>>>,
+    stdout: Arc<Mutex<FrameOutput>>,
+}
+
+thread_local! {
+    /// Set on the UI thread: everything it writes is collected and sent to the
+    /// terminal in one piece per frame by [`TtyWriter::present`].
+    static DEFER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Synchronized output (DEC private mode 2026): the terminal shows nothing of a
+/// frame until all of it arrived, so text, cleared areas and images change in a
+/// single step. Terminals without support ignore the mode. `RMPC_NO_SYNC=1`
+/// turns it off.
+static SYNC_OUTPUT: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("RMPC_NO_SYNC").is_none_or(|v| v.is_empty() || v == "0"));
+
+/// Collect this thread's terminal output until [`TtyWriter::present`].
+pub fn defer_output(on: bool) {
+    DEFER.with(|d| d.set(on));
+}
+
+fn deferred() -> bool {
+    DEFER.with(Cell::get)
+}
+
+/// Terminal output. Writes from the UI thread are kept in `frame` and sent as
+/// one write per frame; any other thread writes straight through.
+pub struct FrameOutput {
+    frame: Vec<u8>,
+    stdout: BufWriter<Stdout>,
+}
+
+impl FrameOutput {
+    fn present(&mut self) -> std::io::Result<()> {
+        if self.frame.is_empty() {
+            return self.stdout.flush();
+        }
+        let sync = *SYNC_OUTPUT;
+        let mut out = Vec::with_capacity(self.frame.len() + 16);
+        if sync {
+            out.extend_from_slice(b"\x1b[?2026h");
+        }
+        out.extend_from_slice(&self.frame);
+        if sync {
+            out.extend_from_slice(b"\x1b[?2026l");
+        }
+        self.frame.clear();
+        if self.frame.capacity() > 4 << 20 {
+            self.frame.shrink_to(256 << 10);
+        }
+        self.stdout.flush()?;
+        self.stdout.get_mut().write_all(&out)?;
+        self.stdout.get_mut().flush()
+    }
+}
+
+impl Write for FrameOutput {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if deferred() {
+            self.frame.extend_from_slice(buf);
+            Ok(buf.len())
+        } else {
+            self.stdout.write(buf)
+        }
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        if deferred() {
+            self.frame.extend_from_slice(buf);
+            Ok(())
+        } else {
+            self.stdout.write_all(buf)
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if deferred() { Ok(()) } else { self.stdout.flush() }
+    }
 }
 
 pub struct TtyReader {
@@ -47,15 +125,26 @@ impl TtyReader {
 
 impl TtyWriter {
     pub fn new() -> Self {
-        Self { stdout: Arc::new(Mutex::new(BufWriter::new(std::io::stdout()))) }
+        Self {
+            stdout: Arc::new(Mutex::new(FrameOutput {
+                frame: Vec::with_capacity(64 << 10),
+                stdout: BufWriter::new(std::io::stdout()),
+            })),
+        }
     }
 
     pub(super) fn get(&self) -> Self {
         Self { stdout: Arc::clone(&self.stdout) }
     }
 
-    pub fn lock(&self) -> MutexGuard<'_, BufWriter<Stdout>> {
+    pub fn lock(&self) -> MutexGuard<'_, FrameOutput> {
         self.stdout.lock()
+    }
+
+    /// Send everything collected since the last frame as one synchronized
+    /// update.
+    pub fn present(&self) -> std::io::Result<()> {
+        self.stdout.lock().present()
     }
 }
 

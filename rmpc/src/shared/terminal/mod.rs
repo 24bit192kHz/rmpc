@@ -31,7 +31,7 @@ mod tty;
 
 pub use emulator::Emulator;
 pub use features::ImageBackend;
-pub use tty::{TtyReader, TtyWriter};
+pub use tty::{TtyReader, TtyWriter, defer_output};
 
 pub struct Terminal {
     tty: Tty,
@@ -226,7 +226,11 @@ impl Terminal {
     }
 
     pub fn try_restore(enable_mouse: bool, enable_focus_events: bool) -> std::io::Result<()> {
+        // A panic on the UI thread must not leave the restore sequences
+        // buffered.
+        defer_output(false);
         let mut writer = TERMINAL.writer();
+        writer.present()?;
         if enable_mouse {
             execute!(writer, DisableMouseCapture)?;
         }
