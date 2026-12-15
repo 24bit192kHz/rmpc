@@ -10,6 +10,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A picture read that failed halfway (timeout, short read) no longer leaves the rest of the image on
+  the MPD connection to be parsed as responses by the next command
+
 ## [0.12.0] - 2026-12-06
 
 ### Added
