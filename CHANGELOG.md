@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Keybinds work on any keyboard layout: in Normal mode a key that is not bound itself (`ض` on Arabic,
+  `й` on Russian, ...) falls back to the US-QWERTY key on the same position (`q`)
+
 ### Changed
 
 ### Fixed

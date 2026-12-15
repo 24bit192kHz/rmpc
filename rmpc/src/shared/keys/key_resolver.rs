@@ -95,6 +95,17 @@ impl KeyResolver {
         let mut buf = self.buffer.borrow_mut();
         buf.push(key);
 
+        // Keys typed on another keyboard layout (ض, й, ...) fall back to the
+        // US key on the same position when they are not bound themselves.
+        // Insert mode (filters, search) keeps the typed character.
+        if matches!(ctx.input.mode(), InputMode::Normal)
+            && matches!(self.traverse(&buf, &self.normal_root), TraverseResult::Mismatch)
+            && let Some(us) = super::to_us_layout(key)
+        {
+            buf.pop();
+            buf.push(us);
+        }
+
         match ctx.input.mode() {
             InputMode::Normal => match self.traverse(&buf, &self.normal_root) {
                 TraverseResult::Exact(action) => {
@@ -218,6 +229,9 @@ mod test {
         cfg.navigation.insert(vec![k('g'), k('d')].into(), CommonAction::DownHalf);
         cfg.navigation.insert(vec![k('x')].into(), CommonAction::Up);
         cfg.navigation.insert(vec![k('g'), k('a'), k('a')].into(), CommonAction::Right);
+        // bound on purpose: must win over the layout fallback ('ч' is the x key
+        // on Russian)
+        cfg.navigation.insert(vec![k('ч')].into(), CommonAction::Down);
 
         let mut insert_cfg = KeyConfig {
             global: HashMap::new(),
@@ -334,6 +348,32 @@ mod test {
                 _ => panic!("expected ActionResolved(Up), got {actions:?}"),
             },
             other => panic!("expected ActionResolved(Up), got {other:?}"),
+        }
+    }
+
+    #[rstest]
+    #[case('ء', CommonAction::Up)] // Arabic layout, x key: falls back to 'x'
+    #[case('ч', CommonAction::Down)] // bound itself: no fallback
+    fn handle_key_event_other_layout_falls_back_to_us_key(
+        #[case] typed: char,
+        #[case] expected: CommonAction,
+        app_event_channel: (Sender<AppEvent>, Receiver<AppEvent>),
+        work_request_channel: (Sender<WorkRequest>, Receiver<WorkRequest>),
+        client_request_channel: (Sender<ClientRequest>, Receiver<ClientRequest>),
+    ) {
+        let ctx = ctx(app_event_channel.clone(), work_request_channel, client_request_channel);
+        let resolver = resolver();
+
+        resolver.handle_key_event(k(typed), &ctx);
+
+        match app_event_channel.1.recv_timeout(Duration::from_millis(100)) {
+            Ok(AppEvent::ActionResolved(ActionEvent { actions, .. })) => {
+                assert!(
+                    matches!(actions.as_slice(), [Actions::Common(a)] if *a == expected),
+                    "expected {expected:?}, got {actions:?}"
+                );
+            }
+            other => panic!("expected ActionResolved({expected:?}), got {other:?}"),
         }
     }
 
