@@ -357,6 +357,10 @@ impl SocketClient for Client<'_> {
         self.clear_read_buf()
     }
 
+    fn poison(&mut self) {
+        let _ = self.stream.shutdown_both();
+    }
+
     fn version(&self) -> Version {
         self.version
     }

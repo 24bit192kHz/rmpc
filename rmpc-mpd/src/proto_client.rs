@@ -31,6 +31,10 @@ pub trait SocketClient {
     fn read(&mut self) -> &mut impl BufRead;
     fn version(&self) -> Version;
     fn clear_read_buf(&mut self) -> Result<()>;
+    /// The stream is in an unknown state (a binary response was cut short):
+    /// close it, so later commands fail cleanly instead of parsing the rest
+    /// of an image as protocol lines.
+    fn poison(&mut self) {}
 }
 
 pub trait ProtoClient {
@@ -62,6 +66,8 @@ pub trait ProtoClient {
         &mut self,
         binary_buf: &mut Vec<u8>,
     ) -> Result<Option<BinaryMpdResponse>, MpdError>;
+
+    fn bin_failed(&mut self, err: MpdError) -> MpdError;
 
     fn read_line(read: &mut impl BufRead) -> Result<MpdLine, MpdError>;
 }
@@ -151,18 +157,20 @@ impl<T: SocketClient> ProtoClient for T {
 
     fn read_bin(&mut self, command: &str) -> MpdResult<Option<Vec<u8>>> {
         let mut buf = Vec::new();
-        // trim the 0 offset from the initial command because we substitute
-        // an actual value here
-        let _ = match self.read_bin_inner(&mut buf) {
-            Ok(Some(v)) => Ok(Some(v)),
-            Ok(None) => return Ok(None),
-            Err(e) => {
-                self.reinit_buffer_if_needed(&e)?;
-                Err(e)
+        // the first chunk was requested by the caller with offset 0
+        match self.read_bin_inner(&mut buf) {
+            Ok(Some(response)) => {
+                if buf.len() >= response.size_total as usize || response.bytes_read == 0 {
+                    return Ok(Some(buf));
+                }
             }
-        };
+            Ok(None) => return Ok(None),
+            Err(e) => return Err(self.bin_failed(e)),
+        }
 
         loop {
+            // trim the 0 offset from the initial command because we substitute
+            // an actual value here
             let command = command.trim_end_matches(" 0");
             let command = format!("{} {}", command, buf.len());
             self.execute(command.as_ref())?;
@@ -174,13 +182,21 @@ impl<T: SocketClient> ProtoClient for T {
                     }
                 }
                 Ok(None) => return Ok(None),
-                Err(e) => {
-                    self.reinit_buffer_if_needed(&e)?;
-                    return Err(e);
-                }
+                Err(e) => return Err(self.bin_failed(e)),
             }
         }
         Ok(Some(buf))
+    }
+
+    fn bin_failed(&mut self, err: MpdError) -> MpdError {
+        // An ACK ends the response cleanly. Anything else (timeout, short
+        // read, unexpected line) leaves image bytes on the socket that the
+        // next command would parse as protocol lines.
+        if !matches!(err, MpdError::Mpd(_)) {
+            log::error!(err:?; "Binary response cut short, closing the connection");
+            self.poison();
+        }
+        err
     }
 
     fn read_bin_inner(
@@ -216,8 +232,14 @@ impl<T: SocketClient> ProtoClient for T {
             }
         }
 
-        let mut handle = read.take(result.bytes_read);
-        let _ = handle.read_to_end(binary_buf)?;
+        let want = result.bytes_read;
+        let mut handle = read.take(want);
+        let got = handle.read_to_end(binary_buf)?;
+        if got as u64 != want {
+            return Err(MpdError::Generic(format!(
+                "Binary response ended after {got} of {want} bytes"
+            )));
+        }
         let _ = read.read_line(&mut String::new()); // MPD prints an empty new line at the end of binary response
         match Self::read_line(read)? {
             MpdLine::Ok => Ok(Some(result)),
@@ -552,6 +574,33 @@ mod tests {
             let result = TestClient::new(buf).read_bin_inner(&mut Vec::new());
 
             assert_eq!(result, Err(MpdError::Mpd(err)));
+        }
+
+        #[test]
+        fn read_bin_single_chunk_needs_no_second_request() {
+            let buf: &[u8] = b"size: 3\nbinary: 3\nabc\nOK\n";
+
+            let result = TestClient::new(buf).read_bin("readpicture \"x\" 0");
+
+            assert_eq!(result, Ok(Some(b"abc".to_vec())));
+        }
+
+        #[test]
+        fn read_bin_returns_first_chunk_error() {
+            let buf: &[u8] = b"size: 9\nbinary: 9\nabc";
+
+            let result = TestClient::new(buf).read_bin("readpicture \"x\" 0");
+
+            assert!(matches!(result, Err(MpdError::Generic(_))));
+        }
+
+        #[test]
+        fn short_binary_is_an_error() {
+            let buf: &[u8] = b"size: 9\nbinary: 9\nabc";
+
+            let result = TestClient::new(buf).read_bin_inner(&mut Vec::new());
+
+            assert!(matches!(result, Err(MpdError::Generic(_))));
         }
 
         #[test]
